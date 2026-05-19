@@ -1,49 +1,67 @@
-# Periphio RTL8822BU WiFi Fix — Run as Administrator
-Write-Host "=== Periphio WiFi Fix ===" -ForegroundColor Cyan
+# Periphio WiFi + BT 4.2 USB Adapter Driver Installer (v1030.52.1216.2025)
+# Run as Administrator
 
-# Install the included driver
-$scriptPath = Split-Path -Parent $MyInvocation.MyCommand.Path
-$infPath = Join-Path $scriptPath "netrtwlanu.inf"
-if (Test-Path $infPath) {
-    Write-Host "[1/4] Installing Realtek RTL8822BU driver..." -ForegroundColor Yellow
-    pnputil /add-driver $infPath /install
-} else {
-    Write-Host "[1/4] No driver INF found, using Windows inbox driver..." -ForegroundColor Yellow
+Write-Host "=== Periphio WiFi 5G + BT 4.2 USB Adapter Fix ===" -ForegroundColor Cyan
+Write-Host "Realtek RTL8822BU Driver v1030.52.1216.2025 (Jan 2026)" -ForegroundColor Cyan
+Write-Host ""
+
+# Check admin
+if (-NOT ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole] "Administrator")) {
+    Write-Host "[!] This script must be run as Administrator!" -ForegroundColor Red
+    pause
+    exit 1
 }
 
-# Clean phantom devices
-Write-Host "[2/4] Cleaning phantom devices..." -ForegroundColor Yellow
-Get-PnpDevice | Where-Object { $_.Problem -eq 2 -and $_.InstanceId -match 'B82C|VID_0000' } | ForEach-Object {
-    pnputil /remove-device $_.InstanceId /force 2>$null
-}
-
-# Apply ForcedUsbMode
-Write-Host "[3/4] Applying registry fixes..." -ForegroundColor Yellow
-$netClassGuid = "{4d36e972-e325-11ce-bfc1-08002be10318}"
-$idx = 0
-while ($idx -le 20) {
-    $key = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$netClassGuid\$('{0:D4}' -f $idx)"
-    if (Test-Path $key) {
-        try {
-            $val = (Get-ItemProperty -Path $key -Name DriverDesc -ErrorAction SilentlyContinue).DriverDesc
-            if ($val -match '802.11|Realtek|8822|8821|RTL') {
-                Set-ItemProperty -Path $key -Name ForcedUsbMode -Value 1 -Type DWord -ErrorAction SilentlyContinue
-                Write-Host "  ForcedUsbMode=1 applied" -ForegroundColor Green
-            }
-        } catch {}
+# Step 1: Clean phantom devices
+Write-Host "[1/6] Cleaning phantom/failed network devices..." -ForegroundColor Yellow
+$phantom = Get-CimInstance Win32_PnPEntity | Where-Object { $_.Status -eq 'Error' -and $_.ClassGuid -eq '{4d36e972-e325-11ce-bfc1-08002be10318}' }
+if ($phantom) {
+    foreach ($dev in $phantom) {
+        Write-Host "  Removing phantom: $($dev.Name) ($($dev.DeviceID))" -ForegroundColor Gray
+        $null = pnputil -remove-device $dev.DeviceID 2>&1
     }
-    $idx++
+} else { Write-Host "  No phantom devices found." -ForegroundColor Green }
+
+# Step 2: Install the driver
+$infPath = "$PSScriptRoot\netrtwlanu.inf"
+if (Test-Path $infPath) {
+    Write-Host "[2/6] Installing Realtek RTL8822BU driver..." -ForegroundColor Yellow
+    $result = pnputil -a $infPath 2>&1
+    Write-Host $result -ForegroundColor Gray
+} else {
+    Write-Host "[!] netrtwlanu.inf not found in script directory." -ForegroundColor Red
+    pause
+    exit 1
 }
-reg add "HKLM\SYSTEM\CurrentControlSet\Services\USB" /v DisableSelectiveSuspend /t REG_DWORD /d 1 /f 2>$null
 
-# Rescan
-Write-Host "[4/4] Scanning for hardware changes..." -ForegroundColor Yellow
-pnputil /scan-devices
+# Step 3: Apply ForcedUsbMode registry fix
+Write-Host "[3/6] Applying ForcedUsbMode registry fix..." -ForegroundColor Yellow
+$netGUID = "{4d36e972-e325-11ce-bfc1-08002be10318}"
+$adapters = Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$netGUID"
+foreach ($ad in $adapters) {
+    $name = $ad.GetValue("DriverDesc")
+    if ($name -like "*Realtek*8822*" -or $name -like "*Realtek*8821*") {
+        Write-Host "  Found adapter: $name ($($ad.PSChildName))" -ForegroundColor Gray
+        Set-ItemProperty -Path $ad.PSPath -Name "ForcedUsbMode" -Value 1 -Type DWord -Force
+        Write-Host "  ForcedUsbMode set to 1" -ForegroundColor Green
+    }
+}
 
-Write-Host "" -ForegroundColor Cyan
-Write-Host "=== DONE ===" -ForegroundColor Cyan
-Write-Host "1. UNPLUG the adapter" -ForegroundColor White
-Write-Host "2. RESTART your PC" -ForegroundColor White
-Write-Host "3. PLUG into a BACK USB port" -ForegroundColor White
-Write-Host "" -ForegroundColor Cyan
+# Step 4: Disable USB selective suspend
+Write-Host "[4/6] Disabling USB selective suspend..." -ForegroundColor Yellow
+Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Power" -Name "HibernateEnabled" -Value 1 -Type DWord -Force
+Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerSettings\2a737441-1930-4402-8d77-b2bebba308a3\48e6b7a6-50f5-4782-a5d4-53bb8f07e226" -Name "Attributes" -Value 2 -Type DWord -Force
+
+# Step 5: Restart network adapters
+Write-Host "[5/6] Restarting WiFi adapter..." -ForegroundColor Yellow
+Restart-NetAdapter -Name "*Realtek*8822*" -ErrorAction SilentlyContinue
+Restart-NetAdapter -Name "*Realtek*" -ErrorAction SilentlyContinue
+
+# Step 6: Scan for hardware changes
+Write-Host "[6/6] Scanning for hardware changes..." -ForegroundColor Yellow
+$null = pnputil -scan-devices 2>&1
+
+Write-Host ""
+Write-Host "=== Done ===" -ForegroundColor Cyan
+Write-Host "If WiFi is still not working, restart your PC and run this script again." -ForegroundColor White
 pause
